@@ -1,0 +1,446 @@
+Runtime patch for the C-TeC authors' public release
+https://github.com/FaisalAhmed0/c-tec (commit 8775bc032cc67f5f72a60060472b4b1f0c01fcd9).
+Context and removed lines are their code; see THIRD_PARTY_NOTICES.md.
+Applied by robotics/setup_robotics.py.
+
+diff --git a/ctec_robotics/envs/manipulation/arm_envs.py b/ctec_robotics/envs/manipulation/arm_envs.py
+--- a/ctec_robotics/envs/manipulation/arm_envs.py
++++ b/ctec_robotics/envs/manipulation/arm_envs.py
+@@ -1,3 +1,4 @@
++from pathlib import Path
+ from brax import base
+ from brax.envs.base import PipelineEnv, State
+ from brax.io import mjcf
+@@ -10,4 +11,6 @@ class ArmEnvs(PipelineEnv):
+         # Configure environment information (e.g. env name, noise scale, observation dimension, goal indices) and load XML
+         self._set_environment_attributes()
+         xml_path = self._get_xml_path()
++        if not Path(xml_path).is_absolute():
++            xml_path = Path(__file__).resolve().parents[2] / xml_path
+         sys = mjcf.load(xml_path)
+diff --git a/ctec_robotics/apt.py b/ctec_robotics/apt.py
+index 34a58d6..915bb99 100644
+--- a/ctec_robotics/apt.py
++++ b/ctec_robotics/apt.py
+@@ -149,7 +149,8 @@ def main(args):
+     while os.path.exists(f"runs/{exp_dir}/{uid}"):
+         word = RandomWord().word()
+         uid = f"{int(time.time())}_{word}"
+-    run_dir = f"{runs_path}/{exp_dir}/{uid}"
++    run_dir = os.environ.get("CTEC_RESULTS_DIR", f"{runs_path}/{exp_dir}/{uid}")
++    run_dir = os.path.abspath(run_dir)
+     ckpt_dir = run_dir + '/ckpt'
+     os.makedirs(run_dir, exist_ok=True)
+     os.makedirs(ckpt_dir, exist_ok=True)
+@@ -850,3 +851,11 @@ def main(args):
+-        # Eval and logging
+-        if process_id == 0:
++        # Eval and logging.  Arm Binpick retains the upstream training and
++        # coverage cadence, but runs this expensive policy evaluation 10x less
++        # often.  Other environments preserve the upstream behavior exactly.
++        should_evaluate = (
++            args.env_name != "arm_binpick_hard"
++            or args.num_evals != 2000
++            or (epoch + 1) % 10 == 0
++            or epoch + 1 == args.num_evals_after_init
++        )
++        if process_id == 0 and should_evaluate:
+             if ckpt_dir and args.checkpoint:
+diff --git a/ctec_robotics/ctec.py b/ctec_robotics/ctec.py
+index 29a36b5..0ef8192 100644
+--- a/ctec_robotics/ctec.py
++++ b/ctec_robotics/ctec.py
+@@ -154,7 +154,8 @@ def main(args):
+     while os.path.exists(f"runs/{exp_dir}/{uid}"):
+         word = RandomWord().word()
+         uid = f"{int(time.time())}_{word}"
+-    run_dir = f"{runs_path}/{exp_dir}/{uid}"
++    run_dir = os.environ.get("CTEC_RESULTS_DIR", f"{runs_path}/{exp_dir}/{uid}")
++    run_dir = os.path.abspath(run_dir)
+     ckpt_dir = run_dir + '/ckpt'
+     os.makedirs(run_dir, exist_ok=True)
+     os.makedirs(ckpt_dir, exist_ok=True)
+@@ -924,3 +925,11 @@ def main(args):
+-        # Eval and logging
+-        if process_id == 0:
++        # Eval and logging.  Arm Binpick retains the upstream training and
++        # coverage cadence, but runs this expensive policy evaluation 10x less
++        # often.  Other environments preserve the upstream behavior exactly.
++        should_evaluate = (
++            args.env_name != "arm_binpick_hard"
++            or args.num_evals != 2000
++            or (epoch + 1) % 10 == 0
++            or epoch + 1 == args.num_evals_after_init
++        )
++        if process_id == 0 and should_evaluate:
+             if ckpt_dir and args.checkpoint:
+diff --git a/ctec_robotics/icm.py b/ctec_robotics/icm.py
+index 781c619..042b14f 100644
+--- a/ctec_robotics/icm.py
++++ b/ctec_robotics/icm.py
+@@ -161,7 +161,8 @@ def main(args):
+     while os.path.exists(f"runs/{exp_dir}/{uid}"):
+         word = RandomWord().word()
+         uid = f"{int(time.time())}_{word}"
+-    run_dir = f"{runs_path}/{exp_dir}/{uid}"
++    run_dir = os.environ.get("CTEC_RESULTS_DIR", f"{runs_path}/{exp_dir}/{uid}")
++    run_dir = os.path.abspath(run_dir)
+     ckpt_dir = run_dir + '/ckpt'
+     os.makedirs(run_dir, exist_ok=True)
+     os.makedirs(ckpt_dir, exist_ok=True)
+@@ -851,7 +852,15 @@ def main(args):
+-        # Eval and logging
+-        if process_id == 0:
++        # Eval and logging.  Arm Binpick retains the upstream training and
++        # coverage cadence, but runs this expensive policy evaluation 10x less
++        # often.  Other environments preserve the upstream behavior exactly.
++        should_evaluate = (
++            args.env_name != "arm_binpick_hard"
++            or args.num_evals != 2000
++            or (epoch + 1) % 10 == 0
++            or epoch + 1 == args.num_evals_after_init
++        )
++        if process_id == 0 and should_evaluate:
+-            if ckpt_dir:
++            if ckpt_dir and args.checkpoint:
+                 # Save current policy.
+                 params = _unpmap((training_state.normalizer_params, training_state.policy_params))
+-                path = f"{ckpt_dir}_sac_{current_step}.pkl"
++                path = f"{ckpt_dir}/sac_final.pkl"
+                 model.save_params(path, params)
+diff --git a/ctec_robotics/intrinsic_rewards.py b/ctec_robotics/intrinsic_rewards.py
+--- a/ctec_robotics/intrinsic_rewards.py
++++ b/ctec_robotics/intrinsic_rewards.py
+@@ -3,6 +3,7 @@ import jax.numpy as jnp
+ from brax.training import types
+ from typing import Any
+ from utils import update_rms
++from calor_components import rms_mean_std, update_rms_batch
+ 
+ Transition = types.Transition
+ 
+@@ -96,8 +97,9 @@ def rnd_reward(rnd_network, rnd_params, transition: Transition, goal_inds: jax.A
+     rwd = jax.lax.stop_gradient(jnp.mean(jnp.square(pred - target), axis=-1))
+     if rwd_rms:
+         eps = 1e-8
+-        rwd_rms_state, (means, stds) = lax.scan(update_rms, rwd_rms_state, rwd.reshape(-1))
+-        rwd  = rwd / (stds[-1] + eps)
++        rwd_rms_state = update_rms_batch(rwd_rms_state, rwd.reshape(-1))
++        _mean, std = rms_mean_std(rwd_rms_state)
++        rwd = rwd / (std + eps)
+         
+     return rwd, rwd_rms_state
+ 
+diff --git a/ctec_robotics/losses.py b/ctec_robotics/losses.py
+index befdf8f..d50f801 100644
+--- a/ctec_robotics/losses.py
++++ b/ctec_robotics/losses.py
+@@ -2,7 +2,6 @@
+ import jax.numpy as jnp
+ from optax import sigmoid_binary_cross_entropy
+ import jax
+-from torch.nn import intrinsic
+ 
+ 
+ def mean_layer_grad_norm(grads):
+@@ -199,7 +198,7 @@ def make_apt_loss(crl_networks, args: object):
+     def critic_loss(critic_params, transitions, key):
+-        obs = transitions.observation[:, args.crl_goal_indices]
++        obs = transitions.observation[:, args.apt_state_indices]
+         action = transitions.action * 0 # zero the action out, APT learn only state representations
+-        obs_aug = obs + (jax.random.normal(key, shape=obs.shape) * 0.3)
++        obs_aug = obs + (jax.random.normal(key, shape=obs.shape) * args.noise_std)
+ 
+         s_repr, s_aug_repr, log_temp = critic_network.apply(critic_params, obs, action, obs_aug,  key, args.da)
+ 
+diff --git a/ctec_robotics/rnd.py b/ctec_robotics/rnd.py
+index 0a73dc5..00f6c84 100644
+--- a/ctec_robotics/rnd.py
++++ b/ctec_robotics/rnd.py
+@@ -39,6 +39,7 @@ from utils import MetricsRecorder, create_env, create_eval_env,\
+         load_params, save_params, save_args, save_buffer_sample
+ from intrinsic_rewards import rnd_reward
+ from buffers import SacTrajectoryUniformSamplingQueue
++from calor_components import rms_mean_std, update_rms_batch
+ from losses import make_rnd_loss
+ from models import RND, StateEncoder
+ from wonderwords import RandomWord
+@@ -157,7 +157,8 @@ def main(args):
+     while os.path.exists(f"runs/{exp_dir}/{uid}"):
+         word = RandomWord().word()
+         uid = f"{int(time.time())}_{word}"
+-    run_dir = f"{runs_path}/{exp_dir}/{uid}"
++    run_dir = os.environ.get("CTEC_RESULTS_DIR", f"{runs_path}/{exp_dir}/{uid}")
++    run_dir = os.path.abspath(run_dir)
+     ckpt_dir = run_dir + '/ckpt'
+     os.makedirs(run_dir, exist_ok=True)
+     os.makedirs(ckpt_dir, exist_ok=True)
+@@ -424,15 +425,16 @@ def main(args):
+         # update the obs rms
+         # TODO: continute working on this
+         # 
+-        rnd_obs_rms_state, (means, stds) = lax.scan(update_rms, training_state.rnd_obs_rms_state, transitions.next_observation.reshape(-1, obs_size)[:, args.rnd_goal_indices] )
++        rnd_obs_rms_state = update_rms_batch(training_state.rnd_obs_rms_state, transitions.next_observation.reshape(-1, obs_size)[:, args.rnd_goal_indices])
++        mean, std = rms_mean_std(rnd_obs_rms_state)
+         # 
+         rnd_loss, rnd_params, rnd_optimizer_state = rnd_update(
+             training_state.rnd_params, 
+             training_state.normalizer_params,
+             transitions,
+             args.rnd_goal_indices,
+-            means[-1],
+-            stds[-1],
++            mean,
++            std,
+             optimizer_state=training_state.rnd_optimizer_state
+         )
+ 
+@@ -854,7 +857,15 @@ def main(args):
+-        # Eval and logging
+-        if process_id == 0:
++        # Eval and logging.  Arm Binpick retains the upstream training and
++        # coverage cadence, but runs this expensive policy evaluation 10x less
++        # often.  Other environments preserve the upstream behavior exactly.
++        should_evaluate = (
++            args.env_name != "arm_binpick_hard"
++            or args.num_evals != 2000
++            or (epoch + 1) % 10 == 0
++            or epoch + 1 == args.num_evals_after_init
++        )
++        if process_id == 0 and should_evaluate:
+             if ckpt_dir and args.checkpoint:
+                 # Save current policy.
+                 params = _unpmap((training_state.normalizer_params, training_state.policy_params))
+-                path = f"{ckpt_dir}_sac_{current_step}.pkl"
++                path = f"{ckpt_dir}/sac_final.pkl"
+                 model.save_params(path, params)
+diff --git a/ctec_robotics/calor.py b/ctec_robotics/calor.py
+--- a/ctec_robotics/calor.py
++++ b/ctec_robotics/calor.py
+@@ -16,7 +16,7 @@
+ import model_utils as sac_networks
+ import math
+ 
+-from args import CALOR_args
++from calor_components import CALOR, CALOR_args, calor_reward, make_calor_loss, rms_mean_std, update_rms_batch
+ from absl import logging
+ from jax import lax
+ from copy import deepcopy
+@@ -41,10 +41,7 @@
+       DiscretizedDensity, Simple_CSV_logger, get_env_config, \
+         knn_average_distance, render, update_rms, \
+         load_params, save_params, save_args, save_buffer_sample
+-from intrinsic_rewards import calor_reward
+ from buffers import SacTrajectoryUniformSamplingQueue
+-from losses import make_calor_loss
+-from models import CALOR, StateEncoder
+ from wonderwords import RandomWord
+ from buffers import QueueBase, Generic
+ Metrics = types.Metrics
+@@ -157,7 +154,8 @@
+     while os.path.exists(f"runs/{exp_dir}/{uid}"):
+         word = RandomWord().word()
+         uid = f"{int(time.time())}_{word}"
+-    run_dir = f"{runs_path}/{exp_dir}/{uid}"
++    run_dir = os.environ.get("CTEC_RESULTS_DIR", f"{runs_path}/{exp_dir}/{uid}")
++    run_dir = os.path.abspath(run_dir)
+     ckpt_dir = run_dir + '/ckpt'
+     os.makedirs(run_dir, exist_ok=True)
+     os.makedirs(ckpt_dir, exist_ok=True)
+@@ -241,7 +239,23 @@
+     args.calor_observation_dim = env.state_dim if args.use_complete_future_state else env.goal_indices.shape[-1]
+ 
+     calor_network = CALOR(args=args)
+-    calor_optimizer = optax.adam(learning_rate=args.calor_lr)
++
++    def calor_parameter_labels(params):
++        def label(path, _value):
++            module_names = {getattr(entry, "key", None) for entry in path}
++            return "predictor" if "predictor" in module_names else "codec"
++
++        return jax.tree_util.tree_map_with_path(label, params)
++
++    calor_optimizer = optax.multi_transform(
++        {
++            "codec": optax.adam(learning_rate=args.calor_codec_lr, b1=args.calor_beta_1),
++            "predictor": optax.adam(learning_rate=args.calor_predictor_lr),
++        },
++        calor_parameter_labels,
++    )
+ 
+     args.calor_goal_indices = jnp.arange(env.state_dim) if args.use_complete_future_state else env.goal_indices
++    print(f"CALOR observation size: {args.calor_observation_dim}")
++    print(f"CALOR network: latent={args.calor_latent_size}, hidden={args.calor_num_layers}x{args.calor_layer_size}")
+     
+@@ -258,6 +270,7 @@
+             "state_extras": {
+                 "truncation": 0.0,
+                 "seed": 0.0,
++                "steps": 0.0,
+             },
+             "policy_extras": {},
+         },
+@@ -278,7 +291,7 @@
+     alpha_loss, critic_loss, actor_loss = sac_losses.make_losses(
+         sac_network=sac_network, reward_scaling=args.reward_scaling, discounting=args.discounting, action_size=action_size
+     )
+-    calor_loss = make_calor_loss(calor_network)
++    calor_loss = make_calor_loss(calor_network, args)
+     alpha_update = gradients.gradient_update_fn(  # pytype: disable=wrong-arg-types  # jax-ndarray
+         alpha_loss, alpha_optimizer, pmap_axis_name=_PMAP_AXIS_NAME
+     )
+@@ -289,7 +302,7 @@
+         actor_loss, policy_optimizer, pmap_axis_name=_PMAP_AXIS_NAME
+     )
+     calor_update = gradients.gradient_update_fn(
+-        calor_loss, calor_optimizer,  pmap_axis_name=_PMAP_AXIS_NAME
++        calor_loss, calor_optimizer, pmap_axis_name=_PMAP_AXIS_NAME, has_aux=True
+     )
+ 
+     print(f"Experiment directory (run_dir) is: {run_dir}")
+@@ -424,13 +437,14 @@
+         # TODO: continute working on this
+         # 
+-        calor_obs_rms_state, (means, stds) = lax.scan(update_rms, training_state.calor_obs_rms_state, transitions.next_observation.reshape(-1, obs_size)[:, args.calor_goal_indices] )
++        calor_obs_rms_state = update_rms_batch(training_state.calor_obs_rms_state, transitions.next_observation.reshape(-1, obs_size)[:, args.calor_goal_indices])
++        means, stds = rms_mean_std(calor_obs_rms_state)
+         # 
+-        calor_loss, calor_params, calor_optimizer_state = calor_update(
++        (calor_loss, calor_diagnostics), calor_params, calor_optimizer_state = calor_update(
+             training_state.calor_params, 
+             training_state.normalizer_params,
+             transitions,
+             args.calor_goal_indices,
+-            means[-1],
+-            stds[-1],
++            means,
++            stds,
+             optimizer_state=training_state.calor_optimizer_state
+         )
+@@ -448,6 +461,7 @@
+             "actor_loss": actor_loss,
+             "alpha_loss": alpha_loss,
+             "calor_loss": calor_loss,
++            **calor_diagnostics,
+             "alpha": jnp.exp(alpha_params),
+             "calor_reward_mean": transitions.reward.mean(),
+             "calor_reward_max": transitions.reward.max(),
+@@ -502,6 +515,7 @@
+                 extra_fields=(
+                     "truncation",
+                     "seed",
++                    "steps",
+                 ),
+             )
+             return (env_state, next_key), transition
+@@ -597,7 +612,19 @@
+ 
+         # Compute CALOR reward, and replace the task reward with it.
+-        calor_rewards, calor_rms_state = calor_reward(calor_network, training_state.calor_params, transitions, args.calor_goal_indices, training_state.calor_rms_state, training_state.calor_obs_rms_state,
+-                                                args.rwd_rms)
++        environment_reward_diagnostics = {
++            "environment_reward_mean": transitions.reward.mean(),
++            "environment_reward_max": transitions.reward.max(),
++        }
++        calor_rewards, calor_rms_state, reward_diagnostics = calor_reward(
++            calor_network,
++            training_state.calor_params,
++            transitions,
++            args.calor_goal_indices,
++            training_state.calor_rms_state,
++            training_state.calor_obs_rms_state,
++            args.rwd_rms,
++            args,
++        )
+         # replace the reward with calor reward
+         # 
+         transitions = transitions._replace(
+@@ -606,6 +633,7 @@
+         # print((transitions.reward == rescaled_calor_rewards).all())
+ 
+         (training_state, _), metrics = jax.lax.scan(sgd_step, (training_state, training_key), transitions)
++        metrics = {**metrics, **reward_diagnostics, **environment_reward_diagnostics}
+         training_state = training_state.replace(
+             calor_rms_state = calor_rms_state
+         )
+@@ -730,9 +758,26 @@
+         "training/actor_loss",
+         "training/critic_loss",
+         "training/calor_loss",
++        "training/calor_reconstruction_loss",
++        "training/calor_reconstruction_objective",
++        "training/calor_predictor_loss",
++        "training/calor_calibration_loss",
++        "training/calor_ordering_loss",
++        "training/calor_episode_length_ordering_loss",
++        "training/calor_prediction_mean",
++        "training/calor_prediction_max",
++        "training/calor_nearest_distance_mean",
++        "training/calor_latent_mean",
++        "training/calor_latent_std",
+         "training/calor_reward_mean",
+         "training/calor_reward_max",
+         "training/calor_reward_min",
++        "training/calor_density_reward_mean",
++        "training/calor_density_reward_max",
++        "training/calor_reconstruction_reward_mean",
++        "training/calor_reconstruction_reward_max",
++        "training/environment_reward_mean",
++        "training/environment_reward_max",
+         "training/knn_coverage",
+         "training/mean_coverage",
+         "training/sps",
+@@ -744,7 +789,8 @@
+         "training/num_visited_unique_state",
+         "training/visited_state_entorpy",
+         "training/obs_mean",
+         "training/obs_std",
++        "training/obs_std_max",
+         "training/calor_rms_mean",
+         "training/calor_rms_std",
+     ]
+@@ -841,19 +887,24 @@
+         for k in coverage_metrics:
+             training_metrics[f"training/{k}"] = coverage_metrics[k]
+ 
+ 
+-        training_metrics["training/obs_mean"] = training_state.calor_obs_rms_state[1][-1].mean().item()
+-        training_metrics["training/obs_std"] = training_state.calor_obs_rms_state[2][-1].mean().item()
+-        training_metrics["training/calor_rms_mean"] = training_state.calor_rms_state[1][-1].item()
+-        training_metrics["training/calor_rms_std"] = training_state.calor_rms_state[2][-1].item()
++        obs_mean, obs_std = rms_mean_std(_unpmap(training_state.calor_obs_rms_state))
++        calor_rms_mean, calor_rms_std = rms_mean_std(_unpmap(training_state.calor_rms_state))
++        training_metrics["training/obs_mean"] = obs_mean.mean().item()
++        training_metrics["training/obs_std"] = obs_std.mean().item()
++        training_metrics["training/obs_std_max"] = obs_std.max().item()
++        training_metrics["training/calor_rms_mean"] = calor_rms_mean.mean().item()
++        training_metrics["training/calor_rms_std"] = calor_rms_std.mean().item()
+ 
+ 
+-        # Eval and logging
+-        if process_id == 0:
++        # Eval and logging.  Arm Binpick retains the upstream training and
++        # coverage cadence, but runs this expensive policy evaluation 10x less
++        # often.  Other environments preserve the upstream behavior exactly.
++        should_evaluate = (
++            args.env_name != "arm_binpick_hard"
++            or args.num_evals != 2000
++            or (epoch + 1) % 10 == 0
++            or epoch + 1 == args.num_evals_after_init
++        )
++        if process_id == 0 and should_evaluate:
+-            if ckpt_dir and args.checkpoint:
+-                # Save current policy.
+-                params = _unpmap((training_state.normalizer_params, training_state.policy_params))
+-                path = f"{ckpt_dir}_sac_{current_step}.pkl"
+-                model.save_params(path, params)
+-
+             # Run evals.
+@@ -880,1 +934,7 @@
++    # CALOR checkpoints are intended for policy playback, not training resume.
++    # Write exactly once after successful training and keep one file per run.
++    if process_id == 0 and args.checkpoint:
++        path = f"{ckpt_dir}/sac_final.pkl"
++        model.save_params(path, params)
++
+     brax_pmap.synchronize_hosts()
